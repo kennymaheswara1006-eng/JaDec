@@ -25,10 +25,21 @@ jobs:
         run: |
           set -euo pipefail
           SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          if [ ! -w "$SDK_DIR" ] 2>/dev/null; then
-            sudo chown -R "$(id -u):$(id -g)" "$SDK_DIR" 2>/dev/null || SDK_DIR="$HOME/android-sdk"
+          can_write_sdk() {
+            mkdir -p "$1/licenses" "$1/platforms" 2>/dev/null || return 1
+            touch "$1/licenses/.wtest" "$1/platforms/.wtest" 2>/dev/null || return 1
+            rm -f "$1/licenses/.wtest" "$1/platforms/.wtest" 2>/dev/null || true
+            return 0
+          }
+          if ! can_write_sdk "$SDK_DIR"; then
+            if command -v sudo >/dev/null 2>&1; then
+              sudo chown -R "$(id -u):$(id -g)" "$SDK_DIR" 2>/dev/null || true
+            fi
           fi
-          mkdir -p "$SDK_DIR/licenses" "$SDK_DIR/cmdline-tools"
+          if ! can_write_sdk "$SDK_DIR"; then
+            SDK_DIR="$HOME/android-sdk"
+            mkdir -p "$SDK_DIR/licenses" "$SDK_DIR/platforms" "$SDK_DIR/cmdline-tools"
+          fi
 
           printf "\n8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n" > "$SDK_DIR/licenses/android-sdk-license"
           printf "\n84831b9409646a918e30573bab4c9c91346d8abd\n504667f4c0de7af1a06de9f4b1727b84351f2910\n" > "$SDK_DIR/licenses/android-sdk-preview-license"
@@ -52,9 +63,9 @@ jobs:
             cp -R "$TMP_TOOLS/unpacked/cmdline-tools/." "$SDK_DIR/cmdline-tools/latest/"
             rm -rf "$TMP_TOOLS"
             SDKMANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+            chmod +x "$SDKMANAGER"
           fi
 
-          chmod +x "$SDKMANAGER"
           set +o pipefail
           yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses > /dev/null 2>&1 || true
           set -o pipefail
