@@ -832,7 +832,6 @@ class StreamingZipExporter(
 
             on:
               push:
-                branches: [ "**" ]
               workflow_dispatch:
 
             jobs:
@@ -848,9 +847,10 @@ class StreamingZipExporter(
                   - name: Install Android SDK & Accept Licenses
                     shell: bash
                     run: |
+                      SDK_DIR="${'$'}{ANDROID_HOME:-${'$'}ANDROID_SDK_ROOT}"
                       yes | sdkmanager --licenses > /dev/null 2>&1 || true
                       sdkmanager "platform-tools" "build-tools;35.0.0" "platforms;android-$sdkLevel"
-                      echo "sdk.dir=${'$'}ANDROID_HOME" > local.properties
+                      echo "sdk.dir=${'$'}SDK_DIR" > local.properties
                   - uses: gradle/actions/setup-gradle@v4
                     with:
                       gradle-version: "8.9"
