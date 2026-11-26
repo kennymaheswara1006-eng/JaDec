@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="jadec_bg">#FF0B1117</color>
+    <color name="jadec_surface">#FF121A24</color>
+    <color name="jadec_cyan">#FF22D3EE</color>
+    <color name="jadec_emerald">#FF10B981</color>
+    <color name="black">#FF000000</color>
+    <color name="white">#FFFFFFFF</color>
+</resources>

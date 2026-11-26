@@ -1,0 +1,6 @@
+{
+  "name": "JaDec",
+  "description": "Hybrid low-RAM Android APK decompiler and source inspector for Java, Smali, and XML resources.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

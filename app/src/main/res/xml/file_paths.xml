@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path name="jadec_exports" path="exports/" />
+    <cache-path name="jadec_cache" path="decompiled_cache/" />
+    <external-files-path name="jadec_ext_exports" path="JaDec/" />
+</paths>

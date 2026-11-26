@@ -1,0 +1,14 @@
+<resources>
+    <string name="app_name">JaDec</string>
+    <string name="app_tagline">Hybrid Low-RAM APK Decompiler</string>
+    <string name="action_pick_apk">Buka File APK</string>
+    <string name="action_installed_apps">Aplikasi Terpasang</string>
+    <string name="action_workspace">Proyek Terbaru</string>
+    <string name="action_settings">Kontrol Memori</string>
+    <string name="action_cancel">Batalkan</string>
+    <string name="action_copy">Salin Kode</string>
+    <string name="action_share">Bagikan File</string>
+    <string name="action_clear_cache">Bersihkan Cache</string>
+    <string name="error_apk_too_large">Ukuran APK melebihi batas aman 200 MB untuk perangkat spek rendah.</string>
+    <string name="error_invalid_apk">File tidak valid atau bukan arsip APK Android yang dapat dibaca.</string>
+</resources>
