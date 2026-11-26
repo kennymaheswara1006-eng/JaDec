@@ -843,13 +843,21 @@ class StreamingZipExporter(
                     with:
                       distribution: temurin
                       java-version: "17"
-                  - uses: android-actions/setup-android@v3
-                  - name: Install Android SDK & Accept Licenses
+                  - name: Configure Android SDK & Licenses
                     shell: bash
                     run: |
-                      SDK_DIR="${'$'}{ANDROID_HOME:-${'$'}ANDROID_SDK_ROOT}"
-                      yes | sdkmanager --licenses > /dev/null 2>&1 || true
-                      sdkmanager "platform-tools" "build-tools;35.0.0" "platforms;android-$sdkLevel"
+                      SDK_DIR="${'$'}{ANDROID_HOME:-${'$'}{ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+                      mkdir -p "${'$'}SDK_DIR/licenses"
+                      printf "\n8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n" > "${'$'}SDK_DIR/licenses/android-sdk-license"
+                      SDKMANAGER="${'$'}(find "${'$'}SDK_DIR/cmdline-tools" -maxdepth 3 -name sdkmanager -type f 2>/dev/null | head -n 1 || true)"
+                      if [ -n "${'$'}SDKMANAGER" ]; then
+                        set +o pipefail
+                        yes | "${'$'}SDKMANAGER" --sdk_root="${'$'}SDK_DIR" --licenses > /dev/null 2>&1 || true
+                        set -o pipefail
+                        "${'$'}SDKMANAGER" --sdk_root="${'$'}SDK_DIR" "platform-tools" "build-tools;35.0.0" "platforms;android-$sdkLevel" || true
+                      fi
+                      echo "ANDROID_HOME=${'$'}SDK_DIR" >> "${'$'}GITHUB_ENV"
+                      echo "ANDROID_SDK_ROOT=${'$'}SDK_DIR" >> "${'$'}GITHUB_ENV"
                       echo "sdk.dir=${'$'}SDK_DIR" > local.properties
                   - uses: gradle/actions/setup-gradle@v4
                     with:
