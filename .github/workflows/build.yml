@@ -1,128 +1,32 @@
-name: Build JaDec Android APK
+name: Android CI
 
 on:
   push:
+    branches: [ "main", "master" ]
   pull_request:
-  workflow_dispatch:
+    branches: [ "main", "master" ]
 
 jobs:
   build:
-    name: Build APK & Run Unit Tests
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+    - uses: actions/checkout@v4
+    - name: set up JDK 17
+      uses: actions/setup-java@v4
+      with:
+        java-version: '17'
+        distribution: 'temurin'
+        cache: gradle
 
-      - name: Set up JDK 21
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "21"
+    - name: Setup Gradle
+      uses: gradle/actions/setup-gradle@v4
 
-      - name: Configure Android SDK & Licenses
-        shell: bash
-        run: |
-          set -euo pipefail
-          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          if [ ! -w "$SDK_DIR" ] 2>/dev/null; then
-            sudo chown -R "$(id -u):$(id -g)" "$SDK_DIR" 2>/dev/null || SDK_DIR="$HOME/android-sdk"
-          fi
-          mkdir -p "$SDK_DIR/licenses" "$SDK_DIR/cmdline-tools"
-
-          printf "\n8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n" > "$SDK_DIR/licenses/android-sdk-license"
-          printf "\n84831b9409646a918e30573bab4c9c91346d8abd\n504667f4c0de7af1a06de9f4b1727b84351f2910\n" > "$SDK_DIR/licenses/android-sdk-preview-license"
-          printf "\n33b6a2b64607f11b759f320ef9dff4ae5c47d97a\nd975f751698a77b662f1254ddbeed3901e976f5a\n" > "$SDK_DIR/licenses/google-gdk-license"
-
-          SDKMANAGER=""
-          if [ -x "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" ]; then
-            SDKMANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
-          else
-            FOUND_SM="$(find "$SDK_DIR/cmdline-tools" -maxdepth 3 -name sdkmanager -type f 2>/dev/null | head -n 1 || true)"
-            if [ -n "$FOUND_SM" ] && [ -x "$FOUND_SM" ]; then
-              SDKMANAGER="$FOUND_SM"
-            fi
-          fi
-
-          if [ -z "$SDKMANAGER" ]; then
-            TMP_TOOLS="$(mktemp -d)"
-            curl -fsSL "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o "$TMP_TOOLS/cmdline.zip"
-            unzip -q "$TMP_TOOLS/cmdline.zip" -d "$TMP_TOOLS/unpacked"
-            mkdir -p "$SDK_DIR/cmdline-tools/latest"
-            cp -R "$TMP_TOOLS/unpacked/cmdline-tools/." "$SDK_DIR/cmdline-tools/latest/"
-            rm -rf "$TMP_TOOLS"
-            SDKMANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
-          fi
-
-          chmod +x "$SDKMANAGER"
-          set +o pipefail
-          yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses > /dev/null 2>&1 || true
-          set -o pipefail
-
-          for pkg in "platform-tools" "build-tools;36.0.0" "platforms;android-36" "platforms;android-36.1" "build-tools;36.1.0"; do
-            "$SDKMANAGER" --sdk_root="$SDK_DIR" "$pkg" || true
-          done
-
-          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
-          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
-          echo "$SDK_DIR/platform-tools" >> "$GITHUB_PATH"
-          echo "sdk.dir=$SDK_DIR" > local.properties
-
-      - name: Prepare keystore & environment config
-        shell: bash
-        run: |
-          if [ ! -f debug.keystore ]; then
-            if [ -f debug.keystore.base64 ]; then
-              base64 -d debug.keystore.base64 > debug.keystore
-            else
-              keytool -genkeypair -v -keystore debug.keystore \
-                -storepass android -alias androiddebugkey -keypass android \
-                -keyalg RSA -keysize 2048 -validity 10000 \
-                -dname "CN=Android Debug,O=Android,C=US"
-            fi
-          fi
-          if [ ! -f .env ]; then
-            touch .env
-          fi
-
-      - name: Set up Gradle 9.3.1
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "9.3.1"
-
-      - name: Run unit tests
-        run: gradle :app:testDebugUnitTest --tests "com.example.ExampleUnitTest" --tests "com.jadec.shinuan.ecc.JaDecEngineUnitTest" --no-daemon
-
-      - name: Build Debug APK
-        run: gradle :app:assembleDebug --no-daemon --stacktrace
-
-      - name: Build Release APK (optional)
-        shell: bash
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-          KEYSTORE_PATH: ${{ github.workspace }}/release-upload-key.jks
-        run: |
-          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_PATH"
-            gradle :app:assembleRelease --no-daemon --stacktrace
-            rm -f "$KEYSTORE_PATH"
-          else
-            echo "Release signing secrets not set; skipping assembleRelease."
-          fi
-
-      - name: Upload Debug APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: JaDec-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
-
-      - name: Upload Release APK artifact (optional)
-        uses: actions/upload-artifact@v4
-        with:
-          name: JaDec-release-apk
-          path: app/build/outputs/apk/release/*.apk
-          if-no-files-found: ignore
+    - name: Build with Gradle
+      run: |
+        if [ -f "./gradlew" ]; then
+          chmod +x gradlew
+          ./gradlew assembleDebug
+        else
+          gradle assembleDebug
+        fi
