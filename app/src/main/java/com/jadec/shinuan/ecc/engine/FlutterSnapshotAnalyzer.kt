@@ -172,14 +172,25 @@ class FlutterSnapshotAnalyzer(
                 val bucket = currentBucket
                 if (bucket != null) {
                     val first = tokenBuf[0].toInt() and 0xFF
-                    if (isIdentOnly && tokenLen in 3..48 && first in 'A'.code..'Z'.code && bucket.first.size < 28) {
+                    if (isIdentOnly && tokenLen in 3..56 && first in 'A'.code..'Z'.code && bucket.first.size < 40) {
                         bucket.first.add(String(tokenBuf, 0, tokenLen, Charsets.US_ASCII))
-                    } else if (hasSlash && !hasSpace && tokenLen <= 140 && bucket.second.size < 20) {
+                    } else if (isIdentOnly && tokenLen in 4..48 && first in 'a'.code..'z'.code && bucket.second.size < 36) {
+                        var hasUpper = false
+                        for (k in 1 until tokenLen) {
+                            if ((tokenBuf[k].toInt() and 0xFF) in 'A'.code..'Z'.code) {
+                                hasUpper = true
+                                break
+                            }
+                        }
+                        if (hasUpper) {
+                            bucket.second.add("@fn:${String(tokenBuf, 0, tokenLen, Charsets.US_ASCII)}")
+                        }
+                    } else if (hasSlash && !hasSpace && tokenLen <= 140 && bucket.second.size < 36) {
                         val token = String(tokenBuf, 0, tokenLen, Charsets.US_ASCII)
                         if (URL_OR_ROUTE_REGEX.containsMatchIn(token)) {
                             bucket.second.add(token)
                         }
-                    } else if (hasSpace && tokenLen in 6..100 && bucket.second.size < 16) {
+                    } else if (hasSpace && tokenLen in 6..120 && bucket.second.size < 36) {
                         bucket.second.add(String(tokenBuf, 0, tokenLen, Charsets.US_ASCII))
                     }
                 }
@@ -306,6 +317,12 @@ class FlutterSnapshotAnalyzer(
             sb.append("\n")
         }
 
+        val methods = strings.filter { it.startsWith("@fn:") }.map { it.removePrefix("@fn:") }.distinct()
+        val literals = strings.filter { !it.startsWith("@fn:") }.distinct()
+        val urls = literals.filter { it.startsWith("http://") || it.startsWith("https://") || it.startsWith("ws://") || it.startsWith("wss://") }
+        val routes = literals.filter { it.startsWith("/") && it !in urls }
+        val textStrings = literals.filter { it !in urls && it !in routes }
+
         val widgetClasses = symbols.filter {
             it.endsWith("Widget") || it.endsWith("Page") || it.endsWith("Screen") ||
                 it.endsWith("View") || it.endsWith("Dialog") || it.endsWith("Card")
@@ -316,24 +333,43 @@ class FlutterSnapshotAnalyzer(
         }
         val otherClasses = symbols.filter { it !in widgetClasses && it !in stateClasses }
 
+        fun appendMethodsBlock(targetMethods: List<String>) {
+            for (fn in targetMethods) {
+                if (fn in setOf("build", "createState", "initState", "dispose", "toString")) continue
+                sb.append("  dynamic $fn() {\n")
+                sb.append("    // Simbol metode AOT terpulihkan dari snapshot\n")
+                sb.append("    throw UnimplementedError('$fn');\n")
+                sb.append("  }\n\n")
+            }
+        }
+
+        var methodsAssigned = false
         if (symbols.isEmpty()) {
             val guessedClass = library.fileName.removeSuffix(".dart")
                 .split('_')
                 .joinToString("") { part -> part.replaceFirstChar { it.uppercase() } }
                 .ifBlank { "DartModule" }
             sb.append("class $guessedClass {\n")
-            sb.append("  // Tidak ada simbol kelas ter-export di segmen snapshot ini.\n")
-            sb.append("}\n")
+            if (methods.isNotEmpty()) {
+                appendMethodsBlock(methods)
+            } else {
+                sb.append("  // Tidak ada simbol kelas ter-export di segmen snapshot ini.\n")
+            }
+            sb.append("}\n\n")
         } else {
             for (cls in widgetClasses) {
                 val stem = cls.removeSuffix("Screen").removeSuffix("Page").removeSuffix("Widget")
-                val isStateful = stateClasses.any {
+                val matchedState = stateClasses.firstOrNull {
                     it.endsWith("State") && it.contains(stem)
                 }
+                val isStateful = matchedState != null
                 val baseClass = if (isStateful) "StatefulWidget" else "StatelessWidget"
                 sb.append("class $cls extends $baseClass {\n")
                 sb.append("  const $cls({super.key});\n\n")
-                if (!isStateful) {
+                if (isStateful) {
+                    sb.append("  @override\n")
+                    sb.append("  State<$cls> createState() => $matchedState();\n")
+                } else {
                     sb.append("  @override\n")
                     sb.append("  Widget build(BuildContext context) {\n")
                     sb.append("    // Implementasi AOT berada pada _kDartIsolateSnapshotInstructions\n")
@@ -344,22 +380,55 @@ class FlutterSnapshotAnalyzer(
             }
 
             for (cls in stateClasses) {
-                sb.append("class $cls {\n")
-                sb.append("  // State / Controller terdeteksi di snapshot Dart\n")
+                val matchedWidget = widgetClasses.firstOrNull {
+                    val stem = it.removeSuffix("Screen").removeSuffix("Page").removeSuffix("Widget")
+                    cls.endsWith("State") && cls.contains(stem)
+                }
+                if (matchedWidget != null) {
+                    sb.append("class $cls extends State<$matchedWidget> {\n")
+                    sb.append("  @override\n")
+                    sb.append("  Widget build(BuildContext context) {\n")
+                    sb.append("    throw UnimplementedError('AOT native code');\n")
+                    sb.append("  }\n\n")
+                } else {
+                    sb.append("class $cls {\n")
+                }
+                if (!methodsAssigned && methods.isNotEmpty()) {
+                    appendMethodsBlock(methods)
+                    methodsAssigned = true
+                }
                 sb.append("}\n\n")
             }
 
             for (cls in otherClasses) {
                 sb.append("class $cls {\n")
-                sb.append("  // Simbol terindeks dari ${library.fileName}\n")
+                if (!methodsAssigned && methods.isNotEmpty()) {
+                    appendMethodsBlock(methods)
+                    methodsAssigned = true
+                } else {
+                    sb.append("  // Simbol terindeks dari ${library.fileName}\n")
+                }
+                sb.append("}\n\n")
+            }
+
+            if (!methodsAssigned && methods.isNotEmpty()) {
+                sb.append("class _RecoveredFunctions {\n")
+                appendMethodsBlock(methods)
                 sb.append("}\n\n")
             }
         }
 
-        if (strings.isNotEmpty()) {
-            sb.append("// --- Konstanta String & Endpoint Terdeteksi (${strings.size}) ---\n")
+        if (urls.isNotEmpty() || routes.isNotEmpty() || textStrings.isNotEmpty()) {
             sb.append("class _RecoveredConstants {\n")
-            strings.forEachIndexed { idx, value ->
+            urls.forEachIndexed { idx, value ->
+                val escaped = value.replace("\\", "\\\\").replace("\"", "\\\"")
+                sb.append("  static const String endpoint$idx = \"$escaped\";\n")
+            }
+            routes.forEachIndexed { idx, value ->
+                val escaped = value.replace("\\", "\\\\").replace("\"", "\\\"")
+                sb.append("  static const String route$idx = \"$escaped\";\n")
+            }
+            textStrings.forEachIndexed { idx, value ->
                 val escaped = value.replace("\\", "\\\\").replace("\"", "\\\"")
                 sb.append("  static const String str_$idx = \"$escaped\";\n")
             }

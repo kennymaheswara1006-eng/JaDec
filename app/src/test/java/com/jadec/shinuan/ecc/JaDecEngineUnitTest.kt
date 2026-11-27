@@ -12,10 +12,22 @@ import com.android.tools.smali.dexlib2.immutable.ImmutableField
 import com.android.tools.smali.dexlib2.immutable.ImmutableMethod
 import com.android.tools.smali.dexlib2.immutable.ImmutableMethodImplementation
 import com.android.tools.smali.dexlib2.immutable.ImmutableMethodParameter
+import com.android.tools.smali.dexlib2.MethodHandleType
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction10x
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction11n
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction11x
+import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction12x
+import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction21c
+import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction21t
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction23x
+import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction31i
+import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction35c
+import com.android.tools.smali.dexlib2.immutable.reference.ImmutableCallSiteReference
+import com.android.tools.smali.dexlib2.immutable.reference.ImmutableMethodHandleReference
+import com.android.tools.smali.dexlib2.immutable.reference.ImmutableMethodProtoReference
+import com.android.tools.smali.dexlib2.immutable.reference.ImmutableMethodReference
+import com.android.tools.smali.dexlib2.immutable.reference.ImmutableStringReference
+import com.android.tools.smali.dexlib2.immutable.reference.ImmutableTypeReference
 import com.android.tools.smali.dexlib2.immutable.value.ImmutableArrayEncodedValue
 import com.android.tools.smali.dexlib2.immutable.value.ImmutableStringEncodedValue
 import com.android.tools.smali.dexlib2.immutable.value.ImmutableTypeEncodedValue
@@ -448,6 +460,272 @@ class JaDecEngineUnitTest {
         val fallbackOut = decompiler.buildStructuralJavaFallback(classDef)
         assertTrue(fallbackOut.contains("https://api.jadec.dev/ping"))
         assertTrue(fallbackOut.contains("NetHelper.sendPing"))
+        assertTrue(fallbackOut.contains("NetHelper.sendPing(\"https://api.jadec.dev/ping\");"))
+    }
+
+    @Test
+    fun `decompiler reconstructs new instance constructors, float literals, branch register reuse, and R resource refs`() {
+        // Method 1: new-instance + move-object + invoke-direct <init> -> new StringBuilder("JaDec")
+        val ctorImpl = ImmutableMethodImplementation(
+            3,
+            listOf(
+                ImmutableInstruction21c(Opcode.NEW_INSTANCE, 0, ImmutableTypeReference("Ljava/lang/StringBuilder;")),
+                ImmutableInstruction12x(Opcode.MOVE_OBJECT, 2, 0),
+                ImmutableInstruction21c(Opcode.CONST_STRING, 1, ImmutableStringReference("JaDec")),
+                ImmutableInstruction35c(
+                    Opcode.INVOKE_DIRECT,
+                    2,
+                    2, 1, 0, 0, 0,
+                    ImmutableMethodReference(
+                        "Ljava/lang/StringBuilder;",
+                        "<init>",
+                        listOf("Ljava/lang/String;"),
+                        "V"
+                    )
+                ),
+                ImmutableInstruction35c(
+                    Opcode.INVOKE_VIRTUAL,
+                    1,
+                    0, 0, 0, 0, 0,
+                    ImmutableMethodReference("Ljava/lang/StringBuilder;", "toString", emptyList(), "Ljava/lang/String;")
+                ),
+                ImmutableInstruction11x(Opcode.MOVE_RESULT_OBJECT, 0),
+                ImmutableInstruction11x(Opcode.RETURN_OBJECT, 0)
+            ),
+            null,
+            null
+        )
+        val buildNameMethod = ImmutableMethod(
+            "Lcom/sample/ModernRecovery;",
+            "buildName",
+            emptyList(),
+            "Ljava/lang/String;",
+            AccessFlags.PUBLIC.value or AccessFlags.STATIC.value,
+            null,
+            null,
+            ctorImpl
+        )
+
+        // Method 2: CONST float bit-pattern + ADD_FLOAT + RETURN
+        val floatImpl = ImmutableMethodImplementation(
+            3,
+            listOf(
+                ImmutableInstruction31i(Opcode.CONST, 0, java.lang.Float.floatToRawIntBits(2.5f)),
+                ImmutableInstruction23x(Opcode.ADD_FLOAT, 0, 2, 0),
+                ImmutableInstruction11x(Opcode.RETURN, 0)
+            ),
+            null,
+            null
+        )
+        val addFloatMethod = ImmutableMethod(
+            "Lcom/sample/ModernRecovery;",
+            "addTwoHalf",
+            listOf(ImmutableMethodParameter("F", null, "x")),
+            "F",
+            AccessFlags.PUBLIC.value or AccessFlags.STATIC.value,
+            null,
+            null,
+            floatImpl
+        )
+
+        // Method 3: CONST_4 0 used as null Object when flag == 0, else "ok", AND returns R.id.btn_submit literal
+        val branchReuseImpl = ImmutableMethodImplementation(
+            3,
+            listOf(
+                ImmutableInstruction11n(Opcode.CONST_4, 0, 0), // off=0 (1 cu)
+                ImmutableInstruction21t(Opcode.IF_EQZ, 2, 4),   // off=1 (2 cu) -> jump to off=5 (RETURN_OBJECT v0)
+                ImmutableInstruction21c(Opcode.CONST_STRING, 0, ImmutableStringReference("ok")), // off=3 (2 cu)
+                ImmutableInstruction11x(Opcode.RETURN_OBJECT, 0) // off=5 (1 cu)
+            ),
+            null,
+            null
+        )
+        val branchMethod = ImmutableMethod(
+            "Lcom/sample/ModernRecovery;",
+            "pickOrNull",
+            listOf(ImmutableMethodParameter("Z", null, "flag")),
+            "Ljava/lang/String;",
+            AccessFlags.PUBLIC.value or AccessFlags.STATIC.value,
+            null,
+            null,
+            branchReuseImpl
+        )
+
+        // Method 4: returns resource ID literal 0x7f08001d -> should resolve to R.id.btn_submit
+        val resId = 0x7f08001d
+        val resMethod = ImmutableMethod(
+            "Lcom/sample/ModernRecovery;",
+            "getButtonId",
+            emptyList(),
+            "I",
+            AccessFlags.PUBLIC.value or AccessFlags.STATIC.value,
+            null,
+            null,
+            ImmutableMethodImplementation(
+                1,
+                listOf(
+                    ImmutableInstruction31i(Opcode.CONST, 0, resId),
+                    ImmutableInstruction11x(Opcode.RETURN, 0)
+                ),
+                null,
+                null
+            )
+        )
+
+        val classDef = ImmutableClassDef(
+            "Lcom/sample/ModernRecovery;",
+            AccessFlags.PUBLIC.value,
+            "Ljava/lang/Object;",
+            null,
+            "ModernRecovery.java",
+            null,
+            null,
+            listOf(buildNameMethod, addFloatMethod, branchMethod, resMethod)
+        )
+
+        val decompiler = SingleClassDecompiler()
+        val javaOut = decompiler.decompileToJava(classDef, mapOf(resId to "@id/btn_submit"))
+        assertTrue("Expected real CFR output without fallback, got:\n$javaOut", !javaOut.contains("JaDec Structural Recovery"))
+        assertTrue("Expected real CFR output without statement recovery, got:\n$javaOut", !javaOut.contains("Statement Recovery"))
+        assertTrue("Expected StringBuilder constructor in:\n$javaOut", javaOut.contains("new StringBuilder(") && javaOut.contains("\"JaDec\""))
+        assertTrue("Expected float literal 2.5f in:\n$javaOut", javaOut.contains("2.5f"))
+        assertTrue("Expected return null or null branch in:\n$javaOut", javaOut.contains("null"))
+        assertTrue("Expected R.id.btn_submit replacement in:\n$javaOut", javaOut.contains("R.id.btn_submit"))
+
+        // Also ensure string literal containing decimal resId is NOT modified by applyResourceReferences
+        val untouched = decompiler.applyResourceReferences(
+            "String s = \"$resId\"; int id = $resId;",
+            mapOf(resId to "@id/btn_submit")
+        )
+        assertEquals("String s = \"$resId\"; int id = R.id.btn_submit;", untouched)
+    }
+
+    @Test
+    fun `batch decompiler preserves inner classes and translates invoke-custom string concat`() = runBlocking {
+        val outerClass = ImmutableClassDef(
+            "Lcom/sample/Outer;",
+            AccessFlags.PUBLIC.value,
+            "Ljava/lang/Object;",
+            null,
+            "Outer.java",
+            null,
+            null,
+            listOf(
+                ImmutableMethod(
+                    "Lcom/sample/Outer;",
+                    "hello",
+                    emptyList(),
+                    "Ljava/lang/String;",
+                    AccessFlags.PUBLIC.value or AccessFlags.STATIC.value,
+                    null,
+                    null,
+                    ImmutableMethodImplementation(
+                        1,
+                        listOf(
+                            ImmutableInstruction21c(Opcode.CONST_STRING, 0, ImmutableStringReference("outer")),
+                            ImmutableInstruction11x(Opcode.RETURN_OBJECT, 0)
+                        ),
+                        null,
+                        null
+                    )
+                )
+            )
+        )
+
+        val innerClass = ImmutableClassDef(
+            "Lcom/sample/Outer\$Inner;",
+            AccessFlags.PUBLIC.value or AccessFlags.STATIC.value,
+            "Ljava/lang/Object;",
+            null,
+            "Outer.java",
+            null,
+            null,
+            listOf(
+                ImmutableMethod(
+                    "Lcom/sample/Outer\$Inner;",
+                    "compute",
+                    listOf(ImmutableMethodParameter("I", null, "n")),
+                    "I",
+                    AccessFlags.PUBLIC.value or AccessFlags.STATIC.value,
+                    null,
+                    null,
+                    ImmutableMethodImplementation(
+                        2,
+                        listOf(
+                            ImmutableInstruction11n(Opcode.CONST_4, 0, 7),
+                            ImmutableInstruction23x(Opcode.ADD_INT, 0, 1, 0),
+                            ImmutableInstruction11x(Opcode.RETURN, 0)
+                        ),
+                        null,
+                        null
+                    )
+                )
+            )
+        )
+
+        val concatCallSite = ImmutableCallSiteReference(
+            "cs_0",
+            ImmutableMethodHandleReference(
+                MethodHandleType.INVOKE_STATIC,
+                ImmutableMethodReference(
+                    "Ljava/lang/invoke/StringConcatFactory;",
+                    "makeConcatWithConstants",
+                    listOf(
+                        "Ljava/lang/invoke/MethodHandles\$Lookup;",
+                        "Ljava/lang/String;",
+                        "Ljava/lang/invoke/MethodType;",
+                        "Ljava/lang/String;",
+                        "[Ljava/lang/Object;"
+                    ),
+                    "Ljava/lang/invoke/CallSite;"
+                )
+            ) as com.android.tools.smali.dexlib2.iface.reference.MethodHandleReference,
+            "makeConcatWithConstants",
+            ImmutableMethodProtoReference(listOf("Ljava/lang/String;"), "Ljava/lang/String;")
+                as com.android.tools.smali.dexlib2.iface.reference.MethodProtoReference,
+            listOf(ImmutableStringEncodedValue("Hello \u0001!"))
+                as Iterable<com.android.tools.smali.dexlib2.iface.value.EncodedValue>
+        )
+        val lambdaHostClass = ImmutableClassDef(
+            "Lcom/sample/Outer\$1;",
+            AccessFlags.FINAL.value,
+            "Ljava/lang/Object;",
+            null,
+            "Outer.java",
+            null,
+            null,
+            listOf(
+                ImmutableMethod(
+                    "Lcom/sample/Outer\$1;",
+                    "greet",
+                    listOf(ImmutableMethodParameter("Ljava/lang/String;", null, "name")),
+                    "Ljava/lang/String;",
+                    AccessFlags.PUBLIC.value or AccessFlags.STATIC.value,
+                    null,
+                    null,
+                    ImmutableMethodImplementation(
+                        2,
+                        listOf(
+                            ImmutableInstruction35c(Opcode.INVOKE_CUSTOM, 1, 1, 0, 0, 0, 0, concatCallSite),
+                            ImmutableInstruction11x(Opcode.MOVE_RESULT_OBJECT, 0),
+                            ImmutableInstruction11x(Opcode.RETURN_OBJECT, 0)
+                        ),
+                        null,
+                        null
+                    )
+                )
+            )
+        )
+
+        val decompiler = SingleClassDecompiler()
+        val batch = decompiler.decompileBatchParallel(listOf(outerClass, innerClass, lambdaHostClass), maxConcurrency = 2)
+
+        val innerJava = batch["Lcom/sample/Outer\$Inner;"].orEmpty()
+        val anonJava = batch["Lcom/sample/Outer\$1;"].orEmpty()
+        assertTrue("Inner class should not drop to fallback:\n$innerJava", !innerJava.contains("Statement Recovery"))
+        assertTrue("Inner class should contain real compute body:\n$innerJava", innerJava.contains("return") && innerJava.contains("= 7;") && innerJava.contains("+"))
+        assertTrue("Anon class with INVOKE_CUSTOM should not drop to fallback:\n$anonJava", !anonJava.contains("Statement Recovery"))
+        assertTrue("Anon class should contain Hello string concat:\n$anonJava", anonJava.contains("Hello"))
     }
 
     @Test

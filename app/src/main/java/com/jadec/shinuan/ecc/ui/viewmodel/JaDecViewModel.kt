@@ -136,6 +136,18 @@ class JaDecViewModel(application: Application) : AndroidViewModel(application) {
     private var activeZipJob: Job? = null
     private var preCacheJob: Job? = null
     private var codeLoadJob: Job? = null
+    @Volatile
+    private var cachedResourceProjectId: String? = null
+    @Volatile
+    private var cachedResourceMap: Map<Int, String> = emptyMap()
+
+    private suspend fun getOrLoadResourceMap(projectId: String, apkFile: File): Map<Int, String> {
+        if (cachedResourceProjectId == projectId) return cachedResourceMap
+        val loaded = withContext(Dispatchers.IO) { classDecompiler.loadResourceIdMap(apkFile) }
+        cachedResourceProjectId = projectId
+        cachedResourceMap = loaded
+        return loaded
+    }
 
     private val _selectedProjectId = MutableStateFlow<String?>(null)
     val selectedProjectId: StateFlow<String?> = _selectedProjectId.asStateFlow()
@@ -509,6 +521,7 @@ class JaDecViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 val cached = cacheManager.getCached(project.id, cacheKeyDescriptor, format.name)
+                    ?.takeUnless { format == DecompileFormat.JAVA && it.contains("// JaDec Structural Recovery") }
                 if (cached != null) {
                     val lines = withContext(Dispatchers.Default) { cached.lines() }
                     _codeLoadState.value = CodeLoadState.Ready(
@@ -523,12 +536,18 @@ class JaDecViewModel(application: Application) : AndroidViewModel(application) {
 
                 val apkFile = File(project.apkPath)
                 val codeText = when (target) {
-                    is CodeViewerTarget.DexClass -> classDecompiler.decompileClass(
-                        apkFile = apkFile,
-                        dexEntryName = target.dexEntryName,
-                        descriptor = target.descriptor,
-                        format = format
-                    )
+                    is CodeViewerTarget.DexClass -> {
+                        val resMap = if (format == DecompileFormat.JAVA) {
+                            getOrLoadResourceMap(project.id, apkFile)
+                        } else emptyMap()
+                        classDecompiler.decompileClass(
+                            apkFile = apkFile,
+                            dexEntryName = target.dexEntryName,
+                            descriptor = target.descriptor,
+                            format = format,
+                            resourceMap = resMap
+                        )
+                    }
                     is CodeViewerTarget.FlutterLibrary -> {
                         val libEntity = flutterLibraryDao.findLibrary(project.id, target.libraryUri)
                             ?: throw IllegalStateException("Library Dart tidak ditemukan.")
@@ -596,6 +615,7 @@ class JaDecViewModel(application: Application) : AndroidViewModel(application) {
                 val budgetBytes = settings.first().cacheBudgetMb.toLong() * 1024L * 1024L
                 val strictLowRam = settings.first().lowRamStrictMode
                 val apkFile = File(project.apkPath)
+                val resMap = getOrLoadResourceMap(projectId, apkFile)
 
                 classes.forEachIndexed { idx, cls ->
                     _preCacheProgress.value = PreCacheProgress(
@@ -605,13 +625,15 @@ class JaDecViewModel(application: Application) : AndroidViewModel(application) {
                         isRunning = true
                     )
                     val cached = cacheManager.getCached(projectId, cls.descriptor, DecompileFormat.JAVA.name)
+                        ?.takeUnless { it.contains("// JaDec Structural Recovery") }
                     if (cached == null) {
                         val javaCode = runCatching {
                             classDecompiler.decompileClass(
                                 apkFile = apkFile,
                                 dexEntryName = cls.dexEntryName,
                                 descriptor = cls.descriptor,
-                                format = DecompileFormat.JAVA
+                                format = DecompileFormat.JAVA,
+                                resourceMap = resMap
                             )
                         }.getOrNull()
                         if (javaCode != null) {

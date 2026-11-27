@@ -71,7 +71,7 @@ class StreamingZipExporter(
         private val DEX_NAME_REGEX = Regex("^classes(\\d*)\\.dex$")
         private const val MAX_DIRECT_DEX_BYTES = 64L * 1024L * 1024L
         private const val MAX_ARSC_BYTES = 35L * 1024L * 1024L
-        private const val MAX_JAVA_CLASSES_TOTAL = 600
+        private const val MAX_JAVA_CLASSES_TOTAL = 2500
         private const val MAX_XML_DECODE_COUNT = 350
         private const val MAX_RES_BINARY_COUNT = 2000
         private const val MAX_SINGLE_ASSET_BYTES = 20L * 1024L * 1024L
@@ -657,18 +657,23 @@ class StreamingZipExporter(
                         val simpleName = internalPath.substringAfterLast('/')
                         detectLibraryDependencies(pkgDot, detectedDeps)
 
+                        val appRootPrefix = appPkg.split('.').take(2).joinToString(".")
+                            .takeIf { it.contains('.') && !LIBRARY_PACKAGE_PREFIXES.any { p -> it.startsWith(p.removeSuffix(".")) } }
                         val isAppClass = appPkg.isNotBlank() &&
-                            (pkgDot == appPkg || pkgDot.startsWith("$appPkg."))
+                            (pkgDot == appPkg || pkgDot.startsWith("$appPkg.") ||
+                                (appRootPrefix != null && (pkgDot == appRootPrefix || pkgDot.startsWith("$appRootPrefix."))))
                         val isGeneratedNoise = simpleName == "R" || simpleName.startsWith("R$")
                         if (pkgDot == appPkg && simpleName == "BuildConfig") {
                             hasBuildConfig = true
                         }
 
-                        // Always include any cached Java or Smali files from user's prior inspection
+                        // Include fresh cached Java or Smali files (skip old structural fallback cache entries)
                         cachedJavaPaths[descriptor]?.let { gzPath ->
-                            cacheManager?.readCachedGzFile(gzPath)?.takeIf { it.isNotBlank() }?.let { cachedJava ->
-                                writeTextEntry("app/src/main/java/$internalPath.java", cachedJava)
-                            }
+                            cacheManager?.readCachedGzFile(gzPath)
+                                ?.takeIf { it.isNotBlank() && !it.contains("// JaDec Structural Recovery") }
+                                ?.let { cachedJava ->
+                                    writeTextEntry("app/src/main/java/$internalPath.java", cachedJava)
+                                }
                         }
                         cachedSmaliPaths[descriptor]?.let { gzPath ->
                             cacheManager?.readCachedGzFile(gzPath)?.takeIf { it.isNotBlank() }?.let { cachedSmali ->
@@ -684,30 +689,31 @@ class StreamingZipExporter(
                             continue
                         }
 
-                        val shouldDecompileJava = isAppClass || project.totalClasses <= 300 || javaEmittedCount < 120
-                        if (shouldDecompileJava && !addedEntries.contains("app/src/main/java/$internalPath.java")) {
+                        if (!addedEntries.contains("app/src/main/java/$internalPath.java")) {
                             if (javaEmittedCount < MAX_JAVA_CLASSES_TOTAL) {
                                 batchForCfr.add(classDef)
                                 javaEmittedCount++
                             } else {
                                 writeTextEntry(
                                     "app/src/main/java/$internalPath.java",
-                                    classDecompiler.buildStructuralJavaFallback(classDef)
+                                    classDecompiler.buildStructuralJavaFallback(classDef, refMap)
                                 )
                             }
                         }
                     }
 
                     if (batchForCfr.isNotEmpty()) {
-                        val javaResults = classDecompiler.decompileBatchParallel(batchForCfr, workerCount)
+                        val javaResults = classDecompiler.decompileBatchParallel(batchForCfr, workerCount, refMap)
                         for (cls in batchForCfr) {
                             val desc = cls.type
                             val internal = desc.removePrefix("L").removeSuffix(";")
-                            val javaSrc = javaResults[desc] ?: classDecompiler.buildStructuralJavaFallback(cls)
+                            val javaSrc = javaResults[desc] ?: classDecompiler.buildStructuralJavaFallback(cls, refMap)
                             writeTextEntry("app/src/main/java/$internal.java", javaSrc)
 
                             // If Java decompilation had to fall back, also attach Smali for full inspectability
-                            if (javaSrc.contains("// JaDec Structural Recovery")) {
+                            if (javaSrc.contains("// JaDec Structural Recovery") ||
+                                javaSrc.contains("// JaDec Dalvik-to-Java Statement Recovery")
+                            ) {
                                 runCatching {
                                     classDecompiler.disassembleToSmali(cls, baksmaliOptions, baksmaliBuffer)
                                 }.getOrNull()?.takeIf { it.isNotBlank() }?.let { smaliText ->
